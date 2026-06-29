@@ -1,0 +1,440 @@
+@model RiscMvc.Models.PipelineViewModel
+@using RiscMvc.Models
+@using System.Linq
+@using System.Text
+@{
+    Layout = null;
+    var s       = Model.State;
+    bool loaded = s != null;
+    string tab  = Model.ActiveTab ?? "pipeline";
+
+    var stageKeys   = new[] { "IF",      "ID",      "EX",      "MEM",     "WB"      };
+    var stageBg     = new[] { "#E6F1FB", "#E1F5EE", "#FAEEDA", "#FAECE7", "#FBEAF0" };
+    var stageBorder = new[] { "#185FA5", "#0F6E56", "#854F0B", "#993C1D", "#993556"  };
+    var stageTxt    = new[] { "#0C447C", "#085041", "#633806", "#712B13", "#72243E"  };
+
+    // Build the entire pipeline diagram as a string so no Razor nesting is needed
+    string diagramHtml = "";
+    string fwdBannerHtml = "";
+    string progRowsHtml = "";
+    string dirtyChipsHtml = "";
+    string regCardsHtml = "";
+    string memRowsHtml = "";
+    string logHtml = "";
+    string tabNavHtml = "";
+    string statHtml = "";
+    string stallHtml = "";
+
+    if (loaded)
+    {
+        // ── Tab nav ──────────────────────────────────────────────────────────
+        var tnSb = new StringBuilder();
+        foreach (var tn in new[] { "pipeline", "registers", "memory", "log" })
+        {
+            string active = tab == tn ? "active" : "";
+            tnSb.Append("<a href=\"#\" class=\"tab-btn " + active + "\" onclick=\"switchTab('" + tn + "');return false;\">" + tn + "</a>");
+        }
+        tabNavHtml = tnSb.ToString();
+
+        // ── Stats / stall ────────────────────────────────────────────────────
+        statHtml = "<div class=\"stat-pill\">Cycle&nbsp;<strong>" + s.Cycle + "</strong></div>"
+                 + "<div class=\"stat-pill\">PC&nbsp;<strong>0x" + s.Pc.ToString("X") + "</strong></div>";
+        if (s.Stall)
+        {
+            stallHtml = "<div class=\"stall-pill\">&#9888; STALL &nbsp; " + s.StallReason + "</div>";
+        }
+
+        // ── Program listing rows ─────────────────────────────────────────────
+        var prSb = new StringBuilder();
+        foreach (var instr in s.Program)
+        {
+            string sn = "", sbg = "";
+            if      (s.IfId.Instr  != null && s.IfId.Instr.Addr  == instr.Addr) { sn = "IF";  sbg = "#185FA5"; }
+            else if (s.IdEx.Instr  != null && s.IdEx.Instr.Addr  == instr.Addr) { sn = "ID";  sbg = "#0F6E56"; }
+            else if (s.ExMem.Instr != null && s.ExMem.Instr.Addr == instr.Addr) { sn = "EX";  sbg = "#854F0B"; }
+            else if (s.MemWb.Instr != null && s.MemWb.Instr.Addr == instr.Addr) { sn = "MEM"; sbg = "#993C1D"; }
+            string rowCls   = sn != "" ? "active-row" : "";
+            string badgeTd  = sn != "" ? "<span class=\"stage-badge\" style=\"background:" + sbg + "\">" + sn + "</span>" : "";
+            prSb.Append("<tr class=\"" + rowCls + "\"><td>0x" + instr.Addr.ToString("X") + "</td><td>"
+                + System.Web.HttpUtility.HtmlEncode(instr.Raw) + "</td><td>" + badgeTd + "</td></tr>");
+        }
+        progRowsHtml = prSb.ToString();
+
+        // ── Pipeline diagram ─────────────────────────────────────────────────
+        var dgSb = new StringBuilder();
+        for (int i = 0; i < 5; i++)
+        {
+            Instruction instr2 = null;
+            switch (i) {
+                case 0: instr2 = s.IfId.Instr;  break;
+                case 1: instr2 = s.IdEx.Instr;  break;
+                case 2: instr2 = s.ExMem.Instr; break;
+                default: instr2 = s.MemWb.Instr; break;
+            }
+            bool isNop   = (instr2 == null || instr2.IsNop);
+            string raw   = isNop ? "" : instr2.Raw;
+            string iText = isNop ? "&mdash;" : System.Web.HttpUtility.HtmlEncode(raw.Length > 18 ? raw.Substring(0, 18) + "&hellip;" : raw);
+            string tStr  = isNop ? "" : instr2.Type.ToString();
+            bool fwdArr  = (s.Forwards != null) &&
+                           ((s.Forwards.Any(f => f.From == "EX/MEM" && f.To == "EX") && i == 2) ||
+                            (s.Forwards.Any(f => f.From == "MEM/WB" && f.To == "EX") && i == 3));
+            string bBg    = isNop ? "#F5F6FA" : stageBg[i];
+            string bBord  = isNop ? "#D0D3E0" : stageBorder[i];
+            string kCol   = isNop ? "#aaa"    : stageTxt[i];
+            string iCol   = isNop ? "#ccc"    : stageTxt[i];
+            string nopCls = isNop ? " stage-nop" : "";
+            string typeBadge = isNop ? "" : "<span class=\"s-type\" style=\"background:" + stageBorder[i] + "\">" + tStr + "</span>";
+
+            dgSb.Append("<div class=\"stage-box" + nopCls + "\" style=\"background:" + bBg + ";border-color:" + bBord + "\">");
+            dgSb.Append("<span class=\"s-key\" style=\"color:" + kCol + "\">" + stageKeys[i] + "</span>");
+            dgSb.Append("<div class=\"s-sep\" style=\"background:" + bBord + "\"></div>");
+            dgSb.Append("<span class=\"s-instr\" style=\"color:" + iCol + "\">" + iText + "</span>");
+            dgSb.Append(typeBadge);
+            dgSb.Append("</div>");
+
+            if (i < 4)
+            {
+                string arrCol = fwdArr ? "#534AB7" : "#C8CAD8";
+                string fwdLbl = fwdArr ? "<span class=\"arrow-fwd-label\">FWD</span>" : "";
+                string sw     = fwdArr ? "2" : "1.5";
+                dgSb.Append("<div class=\"stage-arrow\">" + fwdLbl
+                    + "<svg class=\"arrow-svg\" width=\"28\" height=\"16\">"
+                    + "<defs><marker id=\"arr" + i + "\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"5\" markerHeight=\"5\" orient=\"auto\">"
+                    + "<path d=\"M1 1L7 4L1 7\" fill=\"none\" stroke=\"" + arrCol + "\" stroke-width=\"1.5\" stroke-linecap=\"round\"/>"
+                    + "</marker></defs>"
+                    + "<line x1=\"2\" y1=\"8\" x2=\"24\" y2=\"8\" stroke=\"" + arrCol + "\" stroke-width=\"" + sw + "\" marker-end=\"url(#arr" + i + ")\"/>"
+                    + "</svg></div>");
+            }
+        }
+        diagramHtml = dgSb.ToString();
+
+        // ── Forwarding banner ────────────────────────────────────────────────
+        if (s.Forwards != null && s.Forwards.Count > 0)
+        {
+            var fbSb = new StringBuilder("<div class=\"fwd-banner\" style=\"margin-top:8px\"><strong>Forwarding active:</strong> ");
+            foreach (var f in s.Forwards)
+            {
+                fbSb.Append("<span class=\"fwd-chip\">" + f.From + " &rarr; " + f.To + " : R" + f.Reg + " = " + f.Val + "</span>");
+            }
+            fbSb.Append("</div>");
+            fwdBannerHtml = fbSb.ToString();
+        }
+
+        // ── Dirty chips ──────────────────────────────────────────────────────
+        var dcSb = new StringBuilder();
+        for (int i = 0; i < PipelineState.REG_COUNT; i++)
+        {
+            dcSb.Append("<div class=\"dirty-chip" + (s.RegDirty[i] ? " is-dirty" : "") + "\">R" + i + "</div>");
+        }
+        dirtyChipsHtml = dcSb.ToString();
+
+        // ── Register cards ───────────────────────────────────────────────────
+        var rcSb = new StringBuilder();
+        for (int i = 0; i < PipelineState.REG_COUNT; i++)
+        {
+            string dot = s.RegDirty[i] ? "<span class=\"dot\">&#9679;</span>" : "";
+            rcSb.Append("<div class=\"reg-card" + (s.RegDirty[i] ? " dirty-reg" : "") + "\">"
+                + "<div class=\"rc-name\">R" + i + dot + "</div>"
+                + "<div class=\"rc-dec\">" + s.Registers[i] + "</div>"
+                + "<div class=\"rc-hex\">0x" + ((uint)s.Registers[i]).ToString("X8") + "</div>"
+                + "</div>");
+        }
+        regCardsHtml = rcSb.ToString();
+
+        // ── Memory rows ──────────────────────────────────────────────────────
+        if (s.Memory != null && s.Memory.Count > 0)
+        {
+            var mrSb = new StringBuilder();
+            foreach (var kv in s.Memory.OrderBy(k => k.Key))
+            {
+                mrSb.Append("<tr><td>" + kv.Key + "</td><td>" + kv.Value + "</td><td>0x" + ((uint)kv.Value).ToString("X8") + "</td></tr>");
+            }
+            memRowsHtml = mrSb.ToString();
+        }
+
+        // ── Cycle log ────────────────────────────────────────────────────────
+        var lgSb = new StringBuilder();
+        foreach (var cl in s.Log)
+        {
+            lgSb.Append("<div><div class=\"log-cycle-title\">Cycle " + cl.Cycle + "</div>");
+            if (cl.Entries.Count == 0)
+            {
+                lgSb.Append("<span style=\"font-size:11px;color:#bbb\">idle</span>");
+            }
+            else
+            {
+                foreach (var e in cl.Entries)
+                {
+                    string col;
+                    switch (e.Kind) {
+                        case "fetch":   col = "#185FA5"; break;
+                        case "decode":  col = "#0F6E56"; break;
+                        case "alu":     col = "#854F0B"; break;
+                        case "load":    col = "#993C1D"; break;
+                        case "store":   col = "#993C1D"; break;
+                        case "write":   col = "#993556"; break;
+                        case "forward": col = "#534AB7"; break;
+                        case "hazard":  col = "#A32D2D"; break;
+                        case "branch":  col = "#3B6D11"; break;
+                        case "flush":   col = "#A32D2D"; break;
+                        default:        col = "#888888"; break;
+                    }
+                    lgSb.Append("<div class=\"log-entry\">"
+                        + "<span class=\"log-badge\" style=\"background:" + col + "\">" + e.Stage + "</span>"
+                        + "<span class=\"log-msg\">" + System.Web.HttpUtility.HtmlEncode(e.Msg) + "</span>"
+                        + "</div>");
+                }
+            }
+            lgSb.Append("</div>");
+        }
+        logHtml = lgSb.ToString();
+    }
+}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>RISC 5-Stage Pipeline Simulator</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font-family:'Segoe UI',system-ui,sans-serif;font-size:13px;background:#F8F9FC;color:#1a1a1a}
+.mono{font-family:'Consolas','Courier New',monospace}
+.app{display:flex;flex-direction:column;min-height:100vh}
+.topbar{background:#fff;border-bottom:1px solid #e8e8ef;padding:14px 24px 12px;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.topbar h1{font-size:17px;font-weight:500;color:#111;letter-spacing:-.2px}
+.topbar p{font-size:12px;color:#888;margin-left:2px}
+.body{display:flex;flex:1}
+.sidebar{width:280px;min-width:240px;background:#fff;border-right:1px solid #e8e8ef;display:flex;flex-direction:column;padding:16px;gap:12px}
+.sidebar-label{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.7px;color:#777;margin-bottom:4px}
+textarea.code-editor{width:100%;height:240px;font-family:'Consolas','Courier New',monospace;font-size:12px;line-height:1.7;background:#F6F7FB;border:1px solid #DDE0EC;border-radius:8px;padding:10px 12px;color:#1a1a1a;resize:vertical;outline:none}
+textarea.code-editor:focus{border-color:#185FA5}
+.btn-row{display:flex;gap:8px;flex-wrap:wrap}
+.btn{padding:7px 16px;font-family:inherit;font-size:12.5px;border-radius:7px;border:1.5px solid;cursor:pointer;font-weight:500}
+.btn-primary{background:#185FA5;border-color:#185FA5;color:#fff}
+.btn-green{background:#0F6E56;border-color:#0F6E56;color:#fff}
+.btn-ghost{background:#fff;border-color:#ccc;color:#444}
+.stat-row{display:flex;gap:8px;flex-wrap:wrap}
+.stat-pill{background:#F0F2FA;border:1px solid #DDE0EC;border-radius:7px;padding:5px 12px;font-size:12px;font-weight:500;color:#333;font-family:'Consolas','Courier New',monospace}
+.stall-pill{background:#FDF0F0;border:1px solid #E8A0A0;border-radius:7px;padding:5px 12px;font-size:11.5px;color:#A32D2D;font-weight:500}
+.error-msg{background:#FDF0F0;border:1px solid #E8A0A0;border-radius:7px;padding:8px 12px;color:#A32D2D;font-size:12px;line-height:1.5}
+.prog-list{flex:1;overflow-y:auto;border:1px solid #DDE0EC;border-radius:8px;background:#F6F7FB;max-height:260px}
+.prog-list table{width:100%;border-collapse:collapse}
+.prog-list th{font-size:10px;text-transform:uppercase;letter-spacing:.5px;color:#888;font-weight:600;padding:5px 8px;background:#EDEEF5;border-bottom:1px solid #DDE0EC;position:sticky;top:0}
+.prog-list td{padding:4px 8px;font-size:11.5px;border-bottom:1px solid #EDEEF5;font-family:'Consolas','Courier New',monospace}
+.prog-list tr.active-row{background:#FFF9E5}
+.stage-badge{display:inline-block;font-size:9px;font-weight:700;color:#fff;border-radius:3px;padding:1px 5px;font-family:'Segoe UI',sans-serif}
+.main{flex:1;display:flex;flex-direction:column;padding:20px 24px;gap:16px;min-width:0}
+.pipeline-diagram{display:flex;align-items:stretch;background:#fff;border:1px solid #e8e8ef;border-radius:12px;padding:20px 16px 16px}
+.stage-box{flex:1;min-width:0;border-radius:10px;border:1.5px solid;padding:10px 6px;display:flex;flex-direction:column;align-items:center;gap:5px}
+.s-key{font-size:10.5px;font-weight:700;letter-spacing:1px;font-family:'Segoe UI',sans-serif}
+.s-sep{width:80%;height:1px;opacity:.4}
+.s-instr{font-size:11px;font-family:'Consolas','Courier New',monospace;text-align:center;min-height:18px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.s-type{font-size:9px;font-weight:700;color:#fff;border-radius:4px;padding:1px 7px;font-family:'Segoe UI',sans-serif}
+.stage-nop{background:#F5F6FA !important;border-color:#D0D3E0 !important}
+.stage-nop .s-key{color:#aaa !important}
+.stage-nop .s-instr{color:#ccc !important}
+.stage-arrow{width:28px;flex-shrink:0;display:flex;align-items:center;justify-content:center;position:relative}
+.arrow-svg{overflow:visible}
+.arrow-fwd-label{position:absolute;top:-16px;left:50%;transform:translateX(-50%);font-size:9px;font-weight:700;color:#534AB7;white-space:nowrap;font-family:'Segoe UI',sans-serif}
+.fwd-banner{background:#EEEDFE;border:1px solid #B8B4F0;border-radius:8px;padding:6px 14px;font-size:12px;color:#3C3489;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.fwd-chip{background:#534AB7;color:#fff;border-radius:4px;padding:1px 8px;font-size:11px;font-family:'Consolas','Courier New',monospace}
+.tabs-wrap{flex:1;background:#fff;border:1px solid #e8e8ef;border-radius:12px;display:flex;flex-direction:column;overflow:hidden}
+.tab-nav{display:flex;border-bottom:1px solid #e8e8ef;background:#FAFAFD;padding:0 4px}
+.tab-btn{padding:9px 18px;border:none;border-bottom:2px solid transparent;background:none;cursor:pointer;font-family:inherit;font-size:12.5px;font-weight:500;color:#888;text-transform:capitalize;text-decoration:none;display:inline-block}
+.tab-btn.active{color:#111;border-bottom-color:#185FA5}
+.tab-content{flex:1;overflow:auto;padding:16px}
+.latch-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-top:12px}
+.latch-card{background:#F6F7FB;border:1px solid #DDE0EC;border-radius:9px;padding:10px 12px}
+.latch-card-title{font-size:11px;font-weight:600;color:#666;margin-bottom:6px}
+.latch-row{font-size:11px;line-height:1.9;font-family:'Consolas','Courier New',monospace}
+.latch-row .lk{color:#999}
+.dirty-grid{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.dirty-chip{width:40px;text-align:center;padding:4px 0;border-radius:5px;font-size:10px;font-family:'Consolas','Courier New',monospace;border:1px solid #DDE0EC;background:#F6F7FB;color:#aaa}
+.dirty-chip.is-dirty{background:#FDF0F0;border-color:#E8A0A0;color:#A32D2D;font-weight:700}
+.reg-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:7px}
+.reg-card{background:#F6F7FB;border:1px solid #DDE0EC;border-radius:9px;padding:9px 11px}
+.reg-card.dirty-reg{background:#FDF0F0;border-color:#E8A0A0}
+.rc-name{font-size:11px;color:#777;margin-bottom:2px;display:flex;align-items:center;gap:4px}
+.dot{color:#A32D2D;font-size:12px;line-height:1}
+.rc-dec{font-family:'Consolas','Courier New',monospace;font-size:14px;font-weight:600;color:#111}
+.rc-hex{font-family:'Consolas','Courier New',monospace;font-size:10px;color:#aaa}
+.mem-table{width:100%;border-collapse:collapse}
+.mem-table th{font-size:11px;font-weight:600;color:#777;padding:6px 10px;text-align:left;border-bottom:1px solid #DDE0EC;background:#F6F7FB}
+.mem-table td{padding:7px 10px;font-size:12px;font-family:'Consolas','Courier New',monospace;border-bottom:1px solid #F0F0F5}
+.mem-table tr:last-child td{border-bottom:none}
+.mem-empty{color:#aaa;font-size:12.5px;padding:8px 0}
+.log-wrap{display:flex;flex-direction:column;gap:14px}
+.log-cycle-title{font-size:11px;font-weight:600;color:#777;border-bottom:1px solid #E8E8EF;padding-bottom:3px;margin-bottom:5px}
+.log-entry{display:flex;align-items:baseline;gap:8px;margin-bottom:3px}
+.log-badge{font-size:9.5px;font-weight:700;color:#fff;border-radius:3px;padding:1px 7px;min-width:36px;text-align:center;font-family:'Segoe UI',sans-serif;flex-shrink:0}
+.log-msg{font-size:12px;font-family:'Consolas','Courier New',monospace;color:#222}
+.section-label{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.6px;color:#888;margin-bottom:8px}
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#D0D3E0;border-radius:3px}
+</style>
+</head>
+<body>
+<div class="app">
+
+    <div class="topbar">
+        <h1>RISC 5-Stage Pipeline Simulator</h1>
+        <p>IF &rarr; ID &rarr; EX &rarr; MEM &rarr; WB &nbsp;&middot;&nbsp; Hazard detection (dirty bits) &nbsp;&middot;&nbsp; Forwarding &nbsp;&middot;&nbsp; Branch flush</p>
+    </div>
+
+    <div class="body">
+        <div class="sidebar">
+            <div>
+                <div class="sidebar-label">Program source</div>
+                <textarea class="code-editor mono" id="codeEditor">@Model.Code</textarea>
+                <div style="font-size:11px;color:#aaa;margin-top:5px;line-height:1.6">
+                    ADD &nbsp;SUB &nbsp;AND &nbsp;OR &nbsp;XOR &nbsp;ADDI<br/>
+                    LD &nbsp;ST &nbsp;JMP &nbsp;BEQ
+                </div>
+            </div>
+
+            <div class="btn-row">
+                <button class="btn btn-primary" onclick="submitAction('load')">Load &amp; Start</button>
+                @if (loaded) {
+                    <button class="btn btn-green" onclick="submitAction('step')">Next cycle &rarr;</button>
+                    <button class="btn btn-ghost" onclick="submitAction('reset')">Reset</button>
+                }
+            </div>
+
+            @if (Model.Error != null) {
+                <div class="error-msg">@Model.Error</div>
+            }
+
+            @if (loaded) {
+                <div class="stat-row">@Html.Raw(statHtml)</div>
+                @Html.Raw(stallHtml)
+                <div class="sidebar-label" style="margin-bottom:0">Program listing</div>
+                <div class="prog-list">
+                    <table>
+                        <thead><tr><th>Addr</th><th>Instruction</th><th></th></tr></thead>
+                        <tbody>@Html.Raw(progRowsHtml)</tbody>
+                    </table>
+                </div>
+            }
+        </div>
+
+        <div class="main">
+        @if (loaded) {
+            <div>
+                <div class="pipeline-diagram">@Html.Raw(diagramHtml)</div>
+                @Html.Raw(fwdBannerHtml)
+            </div>
+
+            <div class="tabs-wrap">
+                <div class="tab-nav">@Html.Raw(tabNavHtml)</div>
+
+                <div class="tab-content" id="tab-pipeline" style="display:@(tab=="pipeline"?"block":"none")">
+                    <div class="section-label">Pipeline latches</div>
+                    <div class="latch-grid">
+                        <div class="latch-card">
+                            <div class="latch-card-title">IF/ID latch</div>
+                            <div class="latch-row"><span class="lk">instr: </span>@(s.IfId.Instr == null || s.IfId.Instr.IsNop ? "—" : s.IfId.Instr.Raw)</div>
+                            <div class="latch-row"><span class="lk">pc:    </span>0x@s.IfId.Pc.ToString("X")</div>
+                        </div>
+                        <div class="latch-card">
+                            <div class="latch-card-title">ID/EX latch</div>
+                            <div class="latch-row"><span class="lk">instr:   </span>@(s.IdEx.Instr == null || s.IdEx.Instr.IsNop ? "—" : s.IdEx.Instr.Raw)</div>
+                            <div class="latch-row"><span class="lk">pc:      </span>0x@s.IdEx.Pc.ToString("X")</div>
+                            <div class="latch-row"><span class="lk">rs1_val: </span>@s.IdEx.Rs1Val</div>
+                            <div class="latch-row"><span class="lk">rs2_val: </span>@s.IdEx.Rs2Val</div>
+                        </div>
+                        <div class="latch-card">
+                            <div class="latch-card-title">EX/MEM latch</div>
+                            <div class="latch-row"><span class="lk">instr:      </span>@(s.ExMem.Instr == null || s.ExMem.Instr.IsNop ? "—" : s.ExMem.Instr.Raw)</div>
+                            <div class="latch-row"><span class="lk">pc:         </span>0x@s.ExMem.Pc.ToString("X")</div>
+                            <div class="latch-row"><span class="lk">alu_result: </span>@s.ExMem.AluResult</div>
+                            <div class="latch-row"><span class="lk">rs2_val:    </span>@s.ExMem.Rs2Val</div>
+                        </div>
+                        <div class="latch-card">
+                            <div class="latch-card-title">MEM/WB latch</div>
+                            <div class="latch-row"><span class="lk">instr:      </span>@(s.MemWb.Instr == null || s.MemWb.Instr.IsNop ? "—" : s.MemWb.Instr.Raw)</div>
+                            <div class="latch-row"><span class="lk">pc:         </span>0x@s.MemWb.Pc.ToString("X")</div>
+                            <div class="latch-row"><span class="lk">alu_result: </span>@s.MemWb.AluResult</div>
+                            <div class="latch-row"><span class="lk">mem_data:   </span>@s.MemWb.MemData</div>
+                        </div>
+                    </div>
+                    <div class="section-label" style="margin-top:18px">Register dirty bits (hazard detection)</div>
+                    <div class="dirty-grid">@Html.Raw(dirtyChipsHtml)</div>
+                </div>
+
+                <div class="tab-content" id="tab-registers" style="display:@(tab=="registers"?"block":"none")">
+                    <div class="reg-grid">@Html.Raw(regCardsHtml)</div>
+                </div>
+
+                <div class="tab-content" id="tab-memory" style="display:@(tab=="memory"?"block":"none")">
+                    @if (s.Memory == null || s.Memory.Count == 0) {
+                        <div class="mem-empty">No memory writes yet.</div>
+                    } else {
+                        <table class="mem-table">
+                            <thead><tr><th>Address</th><th>Decimal</th><th>Hex</th></tr></thead>
+                            <tbody>@Html.Raw(memRowsHtml)</tbody>
+                        </table>
+                    }
+                </div>
+
+                <div class="tab-content" id="tab-log" style="display:@(tab=="log"?"block":"none")">
+                    <div class="log-wrap" id="logWrap">@Html.Raw(logHtml)</div>
+                </div>
+            </div>
+        } else {
+            <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;flex:1;gap:10px;color:#bbb;padding-top:60px">
+                <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <rect x="2" y="14" width="44" height="20" rx="4" stroke="#D0D3E0" stroke-width="2"/>
+                    <rect x="8" y="19" width="8" height="10" rx="2" fill="#E0E2EC"/>
+                    <rect x="20" y="19" width="8" height="10" rx="2" fill="#E0E2EC"/>
+                    <rect x="32" y="19" width="8" height="10" rx="2" fill="#E0E2EC"/>
+                    <line x1="2" y1="24" x2="8" y2="24" stroke="#D0D3E0" stroke-width="2"/>
+                    <line x1="16" y1="24" x2="20" y2="24" stroke="#D0D3E0" stroke-width="2"/>
+                    <line x1="28" y1="24" x2="32" y2="24" stroke="#D0D3E0" stroke-width="2"/>
+                    <line x1="40" y1="24" x2="46" y2="24" stroke="#D0D3E0" stroke-width="2"/>
+                </svg>
+                <span style="font-size:14px">Edit the program on the left and click <strong>Load &amp; Start</strong></span>
+            </div>
+        }
+        </div>
+    </div>
+</div>
+
+<form id="actionForm" method="post" style="display:none">
+    @Html.AntiForgeryToken()
+    <input type="hidden" id="fCode"      name="code"      value=""/>
+    <input type="hidden" id="fActiveTab" name="activeTab" value="pipeline"/>
+</form>
+
+<script>
+var editor = document.getElementById('codeEditor');
+function submitAction(action) {
+    var form = document.getElementById('actionForm');
+    document.getElementById('fCode').value = editor.value;
+    var urls = {
+        'load':  '@Url.Action("Load",  "Pipeline")',
+        'step':  '@Url.Action("Step",  "Pipeline")',
+        'reset': '@Url.Action("Reset", "Pipeline")'
+    };
+    form.action = urls[action];
+    form.submit();
+}
+function switchTab(name) {
+    ['pipeline','registers','memory','log'].forEach(function(t) {
+        var el = document.getElementById('tab-' + t);
+        if (el) el.style.display = (t === name) ? 'block' : 'none';
+    });
+    document.querySelectorAll('.tab-btn').forEach(function(btn) {
+        btn.classList.toggle('active', btn.textContent.trim() === name);
+    });
+    document.getElementById('fActiveTab').value = name;
+}
+window.addEventListener('load', function() {
+    var lw = document.getElementById('logWrap');
+    if (lw) lw.scrollTop = lw.scrollHeight;
+});
+</script>
+</body>
+</html>
