@@ -88,6 +88,42 @@ namespace RiscMvc.Models
         public int    Val  { get; set; }
     }
 
+    // ─── Cache Simulator ────────────────────────────────────────────────────
+    public class CacheSimulator
+    {
+        public int HitCount { get; set; } = 0;
+        public int MissCount { get; set; } = 0;
+        public int MaxLines { get; set; } = 4; 
+        public List<int> Lines { get; set; } = new List<int>();
+
+        public bool Access(int address)
+        {
+            if (Lines.Contains(address))
+            {
+                HitCount++;
+                return true; // HIT
+            }
+
+            MissCount++;
+            if (Lines.Count >= MaxLines)
+            {
+                // Algoritm de inlocuire RANDOM 
+                var rnd = new Random();
+                Lines.RemoveAt(rnd.Next(Lines.Count));
+            }
+            Lines.Add(address);
+            return false; // MISS
+        }
+
+        public CacheSimulator Clone() => new CacheSimulator
+        {
+            HitCount = HitCount,
+            MissCount = MissCount,
+            MaxLines = MaxLines,
+            Lines = new List<int>(Lines)
+        };
+    }
+
     // ─── Pipeline State ─────────────────────────────────────────────────────
     public class PipelineState
     {
@@ -114,6 +150,9 @@ namespace RiscMvc.Models
         public List<Instruction>  Program { get; set; } = new List<Instruction>();
         public List<CycleLog>     Log     { get; set; } = new List<CycleLog>();
 
+        public CacheSimulator ICache { get; set; } = new CacheSimulator { MaxLines = 4 };
+        public CacheSimulator DCache { get; set; } = new CacheSimulator { MaxLines = 4 };
+
         public PipelineState Clone()
         {
             return new PipelineState
@@ -134,6 +173,8 @@ namespace RiscMvc.Models
                 BranchTarget = BranchTarget,
                 Program      = Program,           // shared read-only
                 Log          = new List<CycleLog>(Log),
+                ICache = ICache.Clone(),
+                DCache = DCache.Clone(),
             };
         }
     }
@@ -249,27 +290,45 @@ namespace RiscMvc.Models
             }
 
             // ── MEM ─────────────────────────────────────────────────────────
-            var mem_i   = s.ExMem.Instr;
+            var mem_i = s.ExMem.Instr;
             int memData = 0;
             if (mem_i != null && !mem_i.IsNop)
             {
-                if (mem_i.Type == InstrType.LOAD)
+                if (mem_i.Type == InstrType.LOAD || mem_i.Type == InstrType.STORE)
                 {
                     int ma = s.ExMem.AluResult;
-                    memData = s.Memory.TryGetValue(ma, out int mv) ? mv : 0;
-                    log.Entries.Add(new LogEntry { Stage="MEM",
-                        Msg=$"Load MEM[{ma}] = {memData}", Kind="load" });
-                }
-                if (mem_i.Type == InstrType.STORE)
-                {
-                    int ma = s.ExMem.AluResult;
-                    s.Memory[ma] = s.ExMem.Rs2Val;
-                    log.Entries.Add(new LogEntry { Stage="MEM",
-                        Msg=$"Store MEM[{ma}] ← {s.ExMem.Rs2Val}", Kind="store" });
+                    bool dHit = s.DCache.Access(ma); // --- APEL CACHE DE DATE ---
+                    string cacheStatus = dHit ? "[D-CACHE HIT]" : "[D-CACHE MISS]";
+
+                    if (mem_i.Type == InstrType.LOAD)
+                    {
+                        memData = s.Memory.TryGetValue(ma, out int mv) ? mv : 0;
+                        log.Entries.Add(new LogEntry
+                        {
+                            Stage = "MEM",
+                            Msg = $"{cacheStatus} Load MEM[{ma}] = {memData}",
+                            Kind = "load"
+                        });
+                    }
+                    if (mem_i.Type == InstrType.STORE)
+                    {
+                        s.Memory[ma] = s.ExMem.Rs2Val;
+                        log.Entries.Add(new LogEntry
+                        {
+                            Stage = "MEM",
+                            Msg = $"{cacheStatus} Store MEM[{ma}] ← {s.ExMem.Rs2Val}",
+                            Kind = "store"
+                        });
+                    }
                 }
             }
-            s.MemWb = new MemWbLatch { Instr=mem_i, Pc=s.ExMem.Pc,
-                AluResult=s.ExMem.AluResult, MemData=memData };
+            s.MemWb = new MemWbLatch
+            {
+                Instr = mem_i,
+                Pc = s.ExMem.Pc,
+                AluResult = s.ExMem.AluResult,
+                MemData = memData
+            };
 
             // ── EX ──────────────────────────────────────────────────────────
             var ex_i      = s.IdEx.Instr;
@@ -367,19 +426,19 @@ namespace RiscMvc.Models
                 AluResult=aluResult, Rs2Val=exRs2Val };
 
             // ── ID ──────────────────────────────────────────────────────────
-            var id_i     = s.IfId.Instr;
+            var id_i = s.IfId.Instr;
             bool stallNow = false;
 
             if (id_i != null && !id_i.IsNop &&
                 s.IdEx.Instr != null && s.IdEx.Instr.Type == InstrType.LOAD)
             {
                 int? exRd = s.IdEx.Instr.Rd;
-                if (exRd.HasValue && (id_i.Rs1==exRd || id_i.Rs2==exRd))
+                if (exRd.HasValue && (id_i.Rs1 == exRd || id_i.Rs2 == exRd))
                 {
-                    stallNow      = true;
-                    s.Stall       = true;
+                    stallNow = true;
+                    s.Stall = true;
                     s.StallReason = $"Load-use hazard on R{exRd}";
-                    log.Entries.Add(new LogEntry{Stage="HAZ",Msg=s.StallReason,Kind="hazard"});
+                    log.Entries.Add(new LogEntry { Stage = "HAZ", Msg = s.StallReason, Kind = "hazard" });
                 }
             }
             if (!stallNow) { s.Stall = false; s.StallReason = ""; }
@@ -388,27 +447,32 @@ namespace RiscMvc.Models
             {
                 s.IfId = new IfIdLatch { Instr = Instruction.NOP };
                 s.IdEx = new IdExLatch { Instr = Instruction.NOP };
-                s.Pc   = s.BranchTarget;
+                s.Pc = s.BranchTarget;
                 s.BranchTaken = false;
-                log.Entries.Add(new LogEntry{Stage="CTL",
-                    Msg=$"Branch flush, PC←0x{s.Pc:X}",Kind="flush"});
+                log.Entries.Add(new LogEntry
+                {
+                    Stage = "CTL",
+                    Msg = $"Branch flush, PC←0x{s.Pc:X}",
+                    Kind = "flush"
+                });
             }
             else if (stallNow)
             {
-                s.IdEx = new IdExLatch { Instr=Instruction.NOP, Pc=s.IfId.Pc };
+                s.IdEx = new IdExLatch { Instr = Instruction.NOP, Pc = s.IfId.Pc };
+                log.Entries.Add(new LogEntry { Stage = "IF", Msg = "Stall (Așteaptă operanzi)", Kind = "stall" });
             }
             else
             {
-                int rs1v=0, rs2v=0;
+                int rs1v = 0, rs2v = 0;
                 if (id_i != null && !id_i.IsNop)
                 {
                     rs1v = id_i.Rs1.HasValue ? s.Registers[id_i.Rs1.Value] : 0;
                     rs2v = id_i.Rs2.HasValue ? s.Registers[id_i.Rs2.Value] : 0;
-                    if (id_i.Rd.HasValue && id_i.Type!=InstrType.STORE && id_i.Type!=InstrType.JMP)
+                    if (id_i.Rd.HasValue && id_i.Type != InstrType.STORE && id_i.Type != InstrType.JMP)
                         s.RegDirty[id_i.Rd.Value] = true;
-                    log.Entries.Add(new LogEntry{Stage="ID",Msg=$"Decode {id_i.Raw}",Kind="decode"});
+                    log.Entries.Add(new LogEntry { Stage = "ID", Msg = $"Decode {id_i.Raw}", Kind = "decode" });
                 }
-                s.IdEx = new IdExLatch { Instr=id_i, Pc=s.IfId.Pc, Rs1Val=rs1v, Rs2Val=rs2v };
+                s.IdEx = new IdExLatch { Instr = id_i, Pc = s.IfId.Pc, Rs1Val = rs1v, Rs2Val = rs2v };
 
                 // ── IF ───────────────────────────────────────────────────────
                 int fetchIdx = s.Program.FindIndex(i => i.Addr == s.Pc);
@@ -416,12 +480,19 @@ namespace RiscMvc.Models
                 if (fetchIdx >= 0)
                 {
                     fetched = s.Program[fetchIdx];
-                    log.Entries.Add(new LogEntry{Stage="IF",
-                        Msg=$"Fetch [0x{s.Pc:X}] {fetched.Raw}",Kind="fetch"});
-                    s.Pc = fetchIdx+1 < s.Program.Count
-                        ? s.Program[fetchIdx+1].Addr : s.Pc+4;
+                    bool iHit = s.ICache.Access(s.Pc); // --- APEL CACHE INSTRUCTIUNI ---
+                    string cacheStatus = iHit ? "[I-CACHE HIT]" : "[I-CACHE MISS]";
+
+                    log.Entries.Add(new LogEntry
+                    {
+                        Stage = "IF",
+                        Msg = $"{cacheStatus} Fetch [0x{s.Pc:X}] {fetched.Raw}",
+                        Kind = "fetch"
+                    });
+                    s.Pc = fetchIdx + 1 < s.Program.Count
+                        ? s.Program[fetchIdx + 1].Addr : s.Pc + 4;
                 }
-                s.IfId = new IfIdLatch { Instr=fetched??Instruction.NOP, Pc=s.Pc };
+                s.IfId = new IfIdLatch { Instr = fetched ?? Instruction.NOP, Pc = s.Pc };
             }
 
             s.Log.Add(log);

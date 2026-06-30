@@ -75,9 +75,9 @@
             string raw   = isNop ? "" : instr2.Raw;
             string iText = isNop ? "&mdash;" : System.Web.HttpUtility.HtmlEncode(raw.Length > 18 ? raw.Substring(0, 18) + "&hellip;" : raw);
             string tStr  = isNop ? "" : instr2.Type.ToString();
-            bool fwdArr  = (s.Forwards != null) &&
-                           ((s.Forwards.Any(f => f.From == "EX/MEM" && f.To == "EX") && i == 2) ||
-                            (s.Forwards.Any(f => f.From == "MEM/WB" && f.To == "EX") && i == 3));
+            bool hasFwdExMem = s.Forwards != null && s.Forwards.Any((Func<ForwardEvent, bool>)(f => f.From == "EX/MEM" && f.To == "EX"));
+            bool hasFwdMemWb = s.Forwards != null && s.Forwards.Any((Func<ForwardEvent, bool>)(f => f.From == "MEM/WB" && f.To == "EX"));
+            bool fwdArr = (hasFwdExMem && i == 2) || (hasFwdMemWb && i == 3);
             string bBg    = isNop ? "#F5F6FA" : stageBg[i];
             string bBord  = isNop ? "#D0D3E0" : stageBorder[i];
             string kCol   = isNop ? "#aaa"    : stageTxt[i];
@@ -362,6 +362,8 @@ textarea.code-editor:focus{border-color:#185FA5}
                     </div>
                     <div class="section-label" style="margin-top:18px">Register dirty bits (hazard detection)</div>
                     <div class="dirty-grid">@Html.Raw(dirtyChipsHtml)</div>
+
+
                 </div>
 
                 <div class="tab-content" id="tab-registers" style="display:@(tab=="registers"?"block":"none")">
@@ -403,9 +405,8 @@ textarea.code-editor:focus{border-color:#185FA5}
 </div>
 
 <form id="actionForm" method="post" style="display:none">
-    @Html.AntiForgeryToken()
-    <input type="hidden" id="fCode"      name="code"      value=""/>
-    <input type="hidden" id="fActiveTab" name="activeTab" value="pipeline"/>
+    <input type="hidden" id="fCode" name="code" value="" />
+    <input type="hidden" id="fActiveTab" name="activeTab" value="pipeline" />
 </form>
 
 <script>
